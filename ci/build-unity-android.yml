@@ -1,4 +1,4 @@
-name: Build Apex Formula Android APK (Unity 2022.3 URP)
+name: 2. Build Apex Formula Android APK (Unity 2022.3 URP)
 
 on:
   push:
@@ -45,11 +45,6 @@ jobs:
           buildName: ApexFormula_v2.0.0
           buildMethod: ApexFormula.Editor.ApexProjectSetup.BuildAndroidFromCI
           customParameters: -buildAab ${{ github.event.inputs.build_aab == 'true' && 'true' || 'false' }}
-          androidKeystoreName: ${{ secrets.ANDROID_KEYSTORE_NAME }}
-          androidKeystoreBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          androidKeystorePass: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          androidKeyaliasName: ${{ secrets.ANDROID_KEYALIAS_NAME }}
-          androidKeyaliasPass: ${{ secrets.ANDROID_KEYALIAS_PASS }}
 
       - name: Upload Android Build Artifact
         uses: actions/upload-artifact@v4

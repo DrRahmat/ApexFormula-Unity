@@ -27,6 +27,7 @@ namespace ApexFormula.Editor
 
         static ApexProjectSetup()
         {
+            if (Application.isBatchMode) return;
             EditorApplication.delayCall += () =>
             {
                 if (!File.Exists(PipelineAssetPath) || !File.Exists(MainScenePath))
@@ -119,9 +120,19 @@ namespace ApexFormula.Editor
         /// </summary>
         public static void BuildAndroidFromCI()
         {
-            SetupProject();
-            string outPath = GetArg("-customBuildPath") ?? "build/Android/ApexFormula.apk";
             bool buildAab = string.Equals(GetArg("-buildAab"), "true", StringComparison.OrdinalIgnoreCase);
+            string ext = buildAab ? ".aab" : ".apk";
+            string outPath = GetArg("-customBuildPath");
+            if (string.IsNullOrEmpty(outPath))
+            {
+                outPath = "build/Android/ApexFormula_v2.0.0" + ext;
+            }
+            else if (!outPath.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) &&
+                     !outPath.EndsWith(".aab", StringComparison.OrdinalIgnoreCase))
+            {
+                outPath = Path.Combine(outPath, "ApexFormula_v2.0.0" + ext);
+            }
+
             EditorUserBuildSettings.buildAppBundle = buildAab;
             BuildAndroidApk(outPath);
         }
