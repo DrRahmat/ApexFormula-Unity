@@ -266,13 +266,13 @@ namespace ApexFormula
         {
             if (vignette != null)
             {
-                float targetV = 0.16f + speed01 * 0.14f + (boosting ? 0.12f : 0f);
+                float targetV = SaveData.ReducedMotion ? 0.12f : 0.16f + speed01 * 0.14f + (boosting ? 0.12f : 0f);
                 vignette.intensity.Override(targetV);
                 vignette.color.Override(damaged ? new Color(0.55f, 0.05f, 0.05f) : (boosting ? new Color(0.02f, 0.12f, 0.28f) : Color.black));
             }
             if (chroma != null)
             {
-                chroma.active = appliedTier >= QualityTier.Medium;
+                chroma.active = !SaveData.ReducedMotion && appliedTier >= QualityTier.Medium;
                 chroma.intensity.Override(Mathf.Clamp01(speed01 * 0.10f + (boosting ? 0.24f : 0f)));
             }
         }

@@ -28,6 +28,22 @@ namespace ApexFormula
 
         private RectTransform safeRoot;
         private Rect lastSafeArea;
+        private Vector2Int lastScreenSize;
+        private Texture2D minimapTexture;
+        private bool steerLeftHeld, steerRightHeld;
+        private bool photoCapturePending;
+        private float photoMessageUntil;
+        private Text photoHintText;
+        private Text replaySlowText;
+        private Image replayProgressFill;
+        private Button replayButton;
+        private Text reducedMotionText;
+        private Text garageMotionText;
+        private Text menuNoticeText;
+        private float menuNoticeUntil;
+        private Image hudPopupAccent;
+        private readonly List<RacerState> timingRows = new();
+        private float towerRefreshAt;
 
         // Major screen roots
         private GameObject menuPanel;
@@ -67,6 +83,10 @@ namespace ApexFormula
         private bool selRain = false;
         private int selTyre = (int)TyreCompound.Soft;
         private int browseLivery = 0;
+        private int regularTrack, regularDifficulty = (int)DifficultyLevel.Pro, regularTyre;
+        private bool regularRain;
+        private Button trackPrevButton, trackNextButton, difficultyButton, weatherButton, tyreButton;
+        private Text raceNowText;
 
         // HUD widgets
         private Text hudPosText;
@@ -149,9 +169,13 @@ namespace ApexFormula
             BuildPhotoOverlay();
             BuildReplayOverlay();
             BuildResultsScreen();
+            menuPanel.AddComponent<PremiumPanelTransition>();
+            pausePanel.AddComponent<PremiumPanelTransition>();
+            resultsPanel.AddComponent<PremiumPanelTransition>();
+            replayPanel.AddComponent<PremiumPanelTransition>();
 
             int bonus = SaveData.ClaimDailyLoginBonus();
-            if (bonus > 0) game.ShowPopup($"DAILY LOGIN BONUS +{bonus} COINS!", 2.5f);
+            if (bonus > 0) ShowMenuNotice($"DAILY LOGIN BONUS  +{bonus} CR", true);
 
             RefreshMenu();
             SyncPanels();
@@ -195,10 +219,13 @@ namespace ApexFormula
         private void ApplySafeArea()
         {
             Rect sa = Screen.safeArea;
-            if (sa == lastSafeArea || Screen.width <= 0 || Screen.height <= 0) return;
+            var screenSize = new Vector2Int(Screen.width, Screen.height);
+            if (Screen.width <= 0 || Screen.height <= 0 || (sa == lastSafeArea && screenSize == lastScreenSize)) return;
             lastSafeArea = sa;
+            lastScreenSize = screenSize;
             safeRoot.anchorMin = new Vector2(sa.x / Screen.width, sa.y / Screen.height);
             safeRoot.anchorMax = new Vector2((sa.x + sa.width) / Screen.width, (sa.y + sa.height) / Screen.height);
+            safeRoot.offsetMin = safeRoot.offsetMax = Vector2.zero;
         }
 
         private void BuildMenuScreen()
@@ -208,9 +235,9 @@ namespace ApexFormula
             // Top broadcast header bar
             var topBar = CreateGlassCard(menuPanel.transform, "TopBar", new Vector2(0.02f, 0.88f), new Vector2(0.98f, 0.98f), BgGlass);
             MakeText(topBar.transform, "Logo", "APEX FORMULA", 38, FontStyle.BoldAndItalic, Color.white,
-                new Vector2(0.02f, 0.1f), new Vector2(0.28f, 0.9f), TextAnchor.MiddleLeft);
+                new Vector2(0.02f, 0.1f), new Vector2(0.23f, 0.9f), TextAnchor.MiddleLeft);
             MakeText(topBar.transform, "Ver", "v2.0 AAA", 18, FontStyle.Bold, NeonLime,
-                new Vector2(0.23f, 0.25f), new Vector2(0.32f, 0.75f), TextAnchor.MiddleLeft);
+                new Vector2(0.24f, 0.25f), new Vector2(0.32f, 0.75f), TextAnchor.MiddleLeft);
 
             // Level + XP progress bar
             levelText = MakeText(topBar.transform, "Level", "LVL 1", 22, FontStyle.Bold, NeonLime,
@@ -243,6 +270,13 @@ namespace ApexFormula
                 RefreshMenu();
             }, out qualityTopText);
 
+            // Showroom footer: status is visible in the garage, not the hidden race HUD.
+            var garageStatus = CreateGlassCard(menuPanel.transform, "GarageStatus", new Vector2(0.35f, 0.045f), new Vector2(0.65f, 0.23f), BgGlass);
+            menuNoticeText = MakeText(garageStatus.transform, "Notice", "RACE CONTROL • READY", 22, FontStyle.BoldAndItalic, ErsCyan,
+                new Vector2(0.04f, 0.52f), new Vector2(0.96f, 0.94f), TextAnchor.MiddleCenter);
+            MakeButton(garageStatus.transform, "MotionBtn", "MOTION: FULL", new Vector2(0.05f, 0.08f), new Vector2(0.95f, 0.46f),
+                BgGlassLight, Color.white, 18, () => { ToggleMotion(); RefreshMenu(); }, out garageMotionText);
+
             // LEFT CARD: Race Weekend Setup (Mode, Circuit, Weather, Difficulty, Tyres)
             var leftCard = CreateGlassCard(menuPanel.transform, "LeftCard", new Vector2(0.02f, 0.06f), new Vector2(0.33f, 0.85f), BgGlass);
 
@@ -250,17 +284,13 @@ namespace ApexFormula
                 new Vector2(0.05f, 0.90f), new Vector2(0.95f, 0.96f), TextAnchor.MiddleLeft);
             MakeButton(leftCard.transform, "ModePrev", "◀", new Vector2(0.05f, 0.80f), new Vector2(0.18f, 0.89f), BgGlassLight, Color.white, 24, () =>
             {
-                selMode = (selMode + ModeNames.Length - 1) % ModeNames.Length;
-                game.Audio.PlayClick();
-                RefreshMenu();
+                ChangeMode(-1);
             }, out _);
             modeTitleText = MakeText(leftCard.transform, "ModeTitle", "GRAND PRIX", 25, FontStyle.Bold, Color.white,
                 new Vector2(0.19f, 0.80f), new Vector2(0.81f, 0.89f), TextAnchor.MiddleCenter);
             MakeButton(leftCard.transform, "ModeNext", "▶", new Vector2(0.82f, 0.80f), new Vector2(0.95f, 0.89f), BgGlassLight, Color.white, 24, () =>
             {
-                selMode = (selMode + 1) % ModeNames.Length;
-                game.Audio.PlayClick();
-                RefreshMenu();
+                ChangeMode(1);
             }, out _);
             modeDescText = MakeText(leftCard.transform, "ModeDesc", "", 18, FontStyle.Normal, TextMuted,
                 new Vector2(0.05f, 0.70f), new Vector2(0.95f, 0.79f), TextAnchor.UpperLeft);
@@ -268,51 +298,52 @@ namespace ApexFormula
             // Circuit Selector (6 circuits)
             MakeText(leftCard.transform, "SecTrack", "CIRCUIT (6 GRAND PRIX)", 17, FontStyle.Bold, TextMuted,
                 new Vector2(0.05f, 0.62f), new Vector2(0.95f, 0.68f), TextAnchor.MiddleLeft);
-            MakeButton(leftCard.transform, "TrackPrev", "◀", new Vector2(0.05f, 0.52f), new Vector2(0.18f, 0.61f), BgGlassLight, Color.white, 24, () =>
+            trackPrevButton = MakeButton(leftCard.transform, "TrackPrev", "◀", new Vector2(0.05f, 0.52f), new Vector2(0.18f, 0.61f), BgGlassLight, Color.white, 24, () =>
             {
                 selTrack = (selTrack + CircuitDef.All.Length - 1) % CircuitDef.All.Length;
                 game.SetPreviewSettings(selTrack, selRain, browseLivery);
                 game.Audio.PlayClick();
                 RefreshMenu();
-            }, out _);
+            }, out _).GetComponent<Button>();
             trackTitleText = MakeText(leftCard.transform, "TrackTitle", "HARBOUR GP", 24, FontStyle.Bold, NeonLime,
                 new Vector2(0.19f, 0.52f), new Vector2(0.81f, 0.61f), TextAnchor.MiddleCenter);
-            MakeButton(leftCard.transform, "TrackNext", "▶", new Vector2(0.82f, 0.52f), new Vector2(0.95f, 0.61f), BgGlassLight, Color.white, 24, () =>
+            trackNextButton = MakeButton(leftCard.transform, "TrackNext", "▶", new Vector2(0.82f, 0.52f), new Vector2(0.95f, 0.61f), BgGlassLight, Color.white, 24, () =>
             {
                 selTrack = (selTrack + 1) % CircuitDef.All.Length;
                 game.SetPreviewSettings(selTrack, selRain, browseLivery);
                 game.Audio.PlayClick();
                 RefreshMenu();
-            }, out _);
+            }, out _).GetComponent<Button>();
             trackMetaText = MakeText(leftCard.transform, "TrackMeta", "", 17, FontStyle.Normal, TextMuted,
                 new Vector2(0.05f, 0.40f), new Vector2(0.95f, 0.51f), TextAnchor.UpperLeft);
 
             // Conditions & Strategy toggles (Difficulty, Weather, Tyre Compound)
-            MakeButton(leftCard.transform, "DiffBtn", "AI: PRO", new Vector2(0.05f, 0.27f), new Vector2(0.48f, 0.37f), BgGlassLight, Color.white, 20, () =>
+            difficultyButton = MakeButton(leftCard.transform, "DiffBtn", "AI: PRO", new Vector2(0.05f, 0.27f), new Vector2(0.48f, 0.37f), BgGlassLight, Color.white, 20, () =>
             {
                 selDiff = (selDiff + 1) % DiffNames.Length;
                 game.Audio.PlayClick();
                 RefreshMenu();
-            }, out diffBtnText);
+            }, out diffBtnText).GetComponent<Button>();
 
-            MakeButton(leftCard.transform, "WeatherBtn", "DRY", new Vector2(0.52f, 0.27f), new Vector2(0.95f, 0.37f), BgGlassLight, ErsCyan, 20, () =>
+            weatherButton = MakeButton(leftCard.transform, "WeatherBtn", "DRY", new Vector2(0.52f, 0.27f), new Vector2(0.95f, 0.37f), BgGlassLight, ErsCyan, 20, () =>
             {
                 selRain = !selRain;
                 if (selRain) selTyre = (int)TyreCompound.Wet;
                 else if (selTyre == (int)TyreCompound.Wet) selTyre = (int)TyreCompound.Soft;
+                SaveData.SelectedCompound = (TyreCompound)selTyre;
                 game.SetPreviewSettings(selTrack, selRain, browseLivery);
                 game.Audio.PlayClick();
                 RefreshMenu();
-            }, out weatherBtnText);
+            }, out weatherBtnText).GetComponent<Button>();
 
-            MakeButton(leftCard.transform, "TyreBtn", "TYRE: SOFT", new Vector2(0.05f, 0.14f), new Vector2(0.95f, 0.24f), BgGlassLight, Color.white, 20, () =>
+            tyreButton = MakeButton(leftCard.transform, "TyreBtn", "TYRE: SOFT", new Vector2(0.05f, 0.14f), new Vector2(0.95f, 0.24f), BgGlassLight, Color.white, 20, () =>
             {
                 selTyre = (selTyre + 1) % 4;
                 SaveData.SelectedCompound = (TyreCompound)selTyre;
                 game.BuildShowroomPreview();
                 game.Audio.PlayClick();
                 RefreshMenu();
-            }, out tyreBtnText);
+            }, out tyreBtnText).GetComponent<Button>();
 
             statsText = MakeText(leftCard.transform, "Stats", "", 17, FontStyle.Normal, TextMuted,
                 new Vector2(0.05f, 0.03f), new Vector2(0.95f, 0.12f), TextAnchor.MiddleCenter);
@@ -354,15 +385,16 @@ namespace ApexFormula
                 {
                     SaveData.SelectedLivery = browseLivery;
                     game.Audio.PlayClick();
+                    ShowMenuNotice("LIVERY EQUIPPED", true);
                 }
                 else if (SaveData.TryBuyLivery(browseLivery))
                 {
                     game.Audio.PlayCheer();
-                    game.ShowPopup($"UNLOCKED {CarFactory.Liveries[browseLivery].Name.ToUpper()}!", 1.8f);
+                    ShowMenuNotice($"UNLOCKED {CarFactory.Liveries[browseLivery].Name.ToUpper()}!", true);
                 }
                 else
                 {
-                    game.ShowPopup("NOT ENOUGH COINS — WIN RACES OR MISSIONS!", 1.5f);
+                    ShowMenuNotice("NOT ENOUGH CR • COMPLETE MISSIONS", false);
                 }
                 RefreshMenu();
             }, out buyBtnText);
@@ -379,7 +411,7 @@ namespace ApexFormula
                 {
                     game.Audio.PlayClick();
                     game.StartRace((RaceMode)selMode, selTrack, (DifficultyLevel)selDiff, selRain, (TyreCompound)selTyre);
-                }, out _);
+                }, out raceNowText);
         }
 
         private void BuildHudScreen()
@@ -413,7 +445,10 @@ namespace ApexFormula
 
             hudPopupObj = CreateGlassCard(hudPanel.transform, "PopupBanner", new Vector2(0.29f, 0.84f), new Vector2(0.71f, 0.95f), BgGlassLight);
             hudPopupText = MakeText(hudPopupObj.transform, "PopupTxt", "", 28, FontStyle.BoldAndItalic, NeonLime,
-                Vector2.zero, Vector2.one, TextAnchor.MiddleCenter);
+                new Vector2(0.025f, 0f), Vector2.one, TextAnchor.MiddleCenter);
+            hudPopupAccent = CreatePanel(hudPopupObj.transform, "PopupAccent", new Vector2(0f, 0.08f), new Vector2(0.017f, 0.92f), NeonLime).GetComponent<Image>();
+            hudPopupAccent.raycastTarget = false;
+            hudPopupObj.AddComponent<PremiumPanelTransition>();
 
             hudComboText = MakeText(hudPanel.transform, "ComboTxt", "", 24, FontStyle.BoldAndItalic, GoldCol,
                 new Vector2(0.32f, 0.75f), new Vector2(0.68f, 0.83f), TextAnchor.MiddleCenter);
@@ -513,9 +548,9 @@ namespace ApexFormula
             // BOTTOM-LEFT: Tactile Steering Pads (or Tilt hint)
             steerButtonsObj = CreatePanel(hudPanel.transform, "SteerPads", new Vector2(0.015f, 0.03f), new Vector2(0.30f, 0.30f), Color.clear);
             MakeHoldButton(steerButtonsObj.transform, "SteerLeft", "◀", new Vector2(0.00f, 0f), new Vector2(0.47f, 1f), BgGlassLight, Color.white, 48,
-                held => game.TouchSteer = held ? -1f : (game.TouchSteer < 0f ? 0f : game.TouchSteer));
+                held => { steerLeftHeld = held; UpdateTouchSteer(); });
             MakeHoldButton(steerButtonsObj.transform, "SteerRight", "▶", new Vector2(0.53f, 0f), new Vector2(1.00f, 1f), BgGlassLight, Color.white, 48,
-                held => game.TouchSteer = held ? 1f : (game.TouchSteer > 0f ? 0f : game.TouchSteer));
+                held => { steerRightHeld = held; UpdateTouchSteer(); });
 
             tiltHintText = MakeText(hudPanel.transform, "TiltHint", "TILT STEERING ACTIVE", 18, FontStyle.Bold, ErsCyan,
                 new Vector2(0.02f, 0.05f), new Vector2(0.28f, 0.12f), TextAnchor.MiddleLeft);
@@ -533,54 +568,60 @@ namespace ApexFormula
         private void BuildPauseOverlay()
         {
             pausePanel = CreatePanel(safeRoot, "PausePanel", Vector2.zero, Vector2.one, new Color(0.02f, 0.03f, 0.06f, 0.78f));
-            var card = CreateGlassCard(pausePanel.transform, "PauseCard", new Vector2(0.28f, 0.12f), new Vector2(0.72f, 0.88f), BgGlass);
+            var card = CreateGlassCard(pausePanel.transform, "PauseCard", new Vector2(0.25f, 0.07f), new Vector2(0.75f, 0.93f), BgGlass);
 
             MakeText(card.transform, "Title", "RACE PAUSED", 38, FontStyle.BoldAndItalic, Color.white,
-                new Vector2(0.08f, 0.84f), new Vector2(0.92f, 0.96f), TextAnchor.MiddleCenter);
+                new Vector2(0.08f, 0.86f), new Vector2(0.92f, 0.96f), TextAnchor.MiddleCenter);
 
-            MakeButton(card.transform, "CtrlBtn", "CONTROLS: BUTTONS", new Vector2(0.08f, 0.68f), new Vector2(0.92f, 0.79f), BgGlassLight, ErsCyan, 22, () =>
+            MakeButton(card.transform, "CtrlBtn", "CONTROLS: BUTTONS", new Vector2(0.08f, 0.72f), new Vector2(0.92f, 0.83f), BgGlassLight, ErsCyan, 22, () =>
             {
-                SaveData.Controls = (ControlScheme)(((int)SaveData.Controls + 1) % 2);
+                SaveData.Controls = SaveData.Controls == ControlScheme.Buttons && SystemInfo.supportsAccelerometer ? ControlScheme.Tilt : ControlScheme.Buttons;
                 RefreshPause();
             }, out pauseCtrlText);
 
-            MakeButton(card.transform, "AutoBtn", "AUTO-ACCEL: OFF", new Vector2(0.08f, 0.55f), new Vector2(0.48f, 0.65f), BgGlassLight, Color.white, 19, () =>
+            MakeButton(card.transform, "AutoBtn", "AUTO-ACCEL: OFF", new Vector2(0.08f, 0.58f), new Vector2(0.48f, 0.69f), BgGlassLight, Color.white, 19, () =>
             {
                 SaveData.AutoAccel = !SaveData.AutoAccel;
                 RefreshPause();
             }, out pauseAutoText);
 
-            MakeButton(card.transform, "SfxBtn", "SOUND: ON", new Vector2(0.52f, 0.55f), new Vector2(0.92f, 0.65f), BgGlassLight, Color.white, 19, () =>
+            MakeButton(card.transform, "SfxBtn", "SOUND: ON", new Vector2(0.52f, 0.58f), new Vector2(0.92f, 0.69f), BgGlassLight, Color.white, 19, () =>
             {
                 SaveData.SoundOn = !SaveData.SoundOn;
                 game.Audio.ApplySoundEnabled(SaveData.SoundOn);
                 RefreshPause();
             }, out pauseSoundText);
 
-            MakeButton(card.transform, "HapBtn", "HAPTICS: ON", new Vector2(0.08f, 0.42f), new Vector2(0.48f, 0.52f), BgGlassLight, Color.white, 19, () =>
+            MakeButton(card.transform, "HapBtn", "HAPTICS: ON", new Vector2(0.08f, 0.44f), new Vector2(0.48f, 0.55f), BgGlassLight, Color.white, 19, () =>
             {
                 SaveData.HapticsOn = !SaveData.HapticsOn;
                 RefreshPause();
             }, out pauseHapticText);
 
-            MakeButton(card.transform, "QualBtn", "GFX: AUTO", new Vector2(0.52f, 0.42f), new Vector2(0.92f, 0.52f), BgGlassLight, Color.white, 19, () =>
+            MakeButton(card.transform, "QualBtn", "GFX: AUTO", new Vector2(0.52f, 0.44f), new Vector2(0.92f, 0.55f), BgGlassLight, Color.white, 19, () =>
             {
                 SaveData.Quality = (QualityTier)(((int)SaveData.Quality + 1) % 5);
                 ApexGraphics.ApplyQualityTier(SaveData.Quality);
                 RefreshPause();
             }, out pauseQualText);
 
-            MakeButton(card.transform, "ResumeBtn", "RESUME RACE", new Vector2(0.08f, 0.24f), new Vector2(0.92f, 0.37f), NeonLime, Color.black, 28, () =>
+            MakeButton(card.transform, "ReducedMotionBtn", "MOTION: FULL", new Vector2(0.08f, 0.31f), new Vector2(0.92f, 0.41f), BgGlassLight, ErsCyan, 20, () =>
+            {
+                ToggleMotion();
+                RefreshPause();
+            }, out reducedMotionText);
+
+            MakeButton(card.transform, "ResumeBtn", "RESUME RACE", new Vector2(0.08f, 0.18f), new Vector2(0.92f, 0.28f), NeonLime, Color.black, 28, () =>
             {
                 game.SetPaused(false);
             }, out _);
 
-            MakeButton(card.transform, "RestartBtn", "RESTART", new Vector2(0.08f, 0.08f), new Vector2(0.48f, 0.20f), BgGlassLight, Color.white, 22, () =>
+            MakeButton(card.transform, "RestartBtn", "RESTART", new Vector2(0.08f, 0.04f), new Vector2(0.48f, 0.15f), BgGlassLight, Color.white, 22, () =>
             {
-                game.StartRace(game.Mode, game.CircuitIndex, game.Difficulty, game.Rain, (TyreCompound)selTyre);
+                game.StartRace(game.Mode, game.CircuitIndex, game.Difficulty, game.Rain, SaveData.SelectedCompound);
             }, out _);
 
-            MakeButton(card.transform, "ExitBtn", "EXIT TO GARAGE", new Vector2(0.52f, 0.08f), new Vector2(0.92f, 0.20f), RaceRed, Color.white, 22, () =>
+            MakeButton(card.transform, "ExitBtn", "EXIT TO GARAGE", new Vector2(0.52f, 0.04f), new Vector2(0.92f, 0.15f), RaceRed, Color.white, 22, () =>
             {
                 game.BackToMenu();
             }, out _);
@@ -590,12 +631,21 @@ namespace ApexFormula
         {
             photoPanel = CreatePanel(safeRoot, "PhotoPanel", Vector2.zero, Vector2.one, Color.clear);
             var bar = CreateGlassCard(photoPanel.transform, "PhotoBar", new Vector2(0.28f, 0.04f), new Vector2(0.72f, 0.14f), BgGlass);
-            MakeText(bar.transform, "Hint", "DRAG / A-D TO ORBIT", 19, FontStyle.Bold, TextMuted,
+            photoHintText = MakeText(bar.transform, "Hint", "DRAG / A-D TO ORBIT", 19, FontStyle.Bold, TextMuted,
                 new Vector2(0.04f, 0f), new Vector2(0.45f, 1f), TextAnchor.MiddleLeft);
             MakeButton(bar.transform, "SnapBtn", "SNAP PHOTO", new Vector2(0.46f, 0.14f), new Vector2(0.75f, 0.86f), NeonLime, Color.black, 20, () =>
             {
+                if (photoCapturePending || game.PhotoCaptureInProgress) return;
+                photoCapturePending = true;
                 photoPanel.SetActive(false);
-                game.CapturePhotoScreenshot(_ => photoPanel.SetActive(true));
+                game.CapturePhotoScreenshot(path =>
+                {
+                    photoCapturePending = false;
+                    photoHintText.text = string.IsNullOrEmpty(path) ? "SAVE FAILED • TRY AGAIN" : "PHOTO SAVED TO APP FILES";
+                    photoHintText.color = string.IsNullOrEmpty(path) ? RaceRed : NeonLime;
+                    photoMessageUntil = Time.unscaledTime + 3f;
+                    photoPanel.SetActive(game.PhotoMode && !game.Paused);
+                });
             }, out _);
             MakeButton(bar.transform, "CloseBtn", "EXIT", new Vector2(0.78f, 0.14f), new Vector2(0.96f, 0.86f), RaceRed, Color.white, 20, () =>
             {
@@ -610,13 +660,17 @@ namespace ApexFormula
             MakeText(top.transform, "RepLbl", "HIGHLIGHT REPLAY  •  APEX TV", 24, FontStyle.BoldAndItalic, GoldCol, Vector2.zero, Vector2.one, TextAnchor.MiddleCenter);
 
             var bot = CreateGlassCard(replayPanel.transform, "RepBot", new Vector2(0.32f, 0.04f), new Vector2(0.68f, 0.14f), BgGlass);
-            MakeButton(bot.transform, "SlowBtn", "SLOW-MO", new Vector2(0.05f, 0.14f), new Vector2(0.48f, 0.86f), BgGlassLight, ErsCyan, 21, () =>
+            MakeButton(bot.transform, "SlowBtn", "SPEED 1×", new Vector2(0.05f, 0.14f), new Vector2(0.48f, 0.86f), BgGlassLight, ErsCyan, 21, () =>
             {
                 game.ToggleReplaySlowMo();
-            }, out _);
+                replaySlowText.text = game.ReplaySlowMo ? "SPEED 0.35×" : "SPEED 1×";
+            }, out replaySlowText);
+            var replayTrack = CreatePanel(replayPanel.transform, "ReplayProgress", new Vector2(0.32f, 0.15f), new Vector2(0.68f, 0.16f), BgGlass);
+            replayTrack.GetComponent<Image>().raycastTarget = false;
+            replayProgressFill = CreateFillBar(replayTrack.transform, GoldCol);
             MakeButton(bot.transform, "BackBtn", "RESULTS", new Vector2(0.52f, 0.14f), new Vector2(0.95f, 0.86f), NeonLime, Color.black, 21, () =>
             {
-                game.BackToMenu();
+                game.EndHighlightReplay();
             }, out _);
         }
 
@@ -640,13 +694,13 @@ namespace ApexFormula
 
             MakeButton(card.transform, "AgainBtn", "RACE AGAIN", new Vector2(0.04f, 0.05f), new Vector2(0.30f, 0.17f), NeonLime, Color.black, 25, () =>
             {
-                game.StartRace(game.Mode, game.CircuitIndex, game.Difficulty, game.Rain, (TyreCompound)selTyre);
+                game.StartRace(game.Mode, game.CircuitIndex, game.Difficulty, game.Rain, SaveData.SelectedCompound);
             }, out _);
 
-            MakeButton(card.transform, "ReplayBtn", "HIGHLIGHT REPLAY", new Vector2(0.32f, 0.05f), new Vector2(0.56f, 0.17f), BgGlassLight, ErsCyan, 21, () =>
+            replayButton = MakeButton(card.transform, "ReplayBtn", "HIGHLIGHT REPLAY", new Vector2(0.32f, 0.05f), new Vector2(0.56f, 0.17f), BgGlassLight, ErsCyan, 21, () =>
             {
                 game.StartHighlightReplay();
-            }, out _);
+            }, out _).GetComponent<Button>();
 
             MakeButton(card.transform, "ShareBtn", "SHARE", new Vector2(0.58f, 0.05f), new Vector2(0.76f, 0.17f), BgGlassLight, GoldCol, 22, () =>
             {
@@ -669,35 +723,64 @@ namespace ApexFormula
             if (game.Phase != prevPhase)
             {
                 prevPhase = game.Phase;
+                towerRefreshAt = 0f;
                 SyncPanels();
-                if (game.Phase == RacePhase.Menu) RefreshMenu();
+                if (game.Phase == RacePhase.Menu)
+                {
+                    if (selMode == (int)RaceMode.Daily)
+                    {
+                        RaceGame.GetDailySettings(out selTrack, out selRain, out TyreCompound compound);
+                        selTyre = (int)compound;
+                        SaveData.SelectedCompound = compound;
+                        game.SetPreviewSettings(selTrack, selRain, browseLivery);
+                    }
+                    RefreshMenu();
+                }
                 else if (game.Phase == RacePhase.Finished) RefreshResults();
             }
 
-            pausePanel.SetActive(game.Paused);
-            photoPanel.SetActive(game.PhotoMode);
+            pausePanel.SetActive(game.Paused && !game.PhotoMode);
+            photoPanel.SetActive(game.PhotoMode && !photoCapturePending && !game.PhotoCaptureInProgress);
             if (game.Paused) RefreshPause();
+            if (game.PhotoMode && photoMessageUntil > 0f && Time.unscaledTime >= photoMessageUntil)
+            {
+                photoMessageUntil = 0f;
+                photoHintText.text = "DRAG / A-D TO ORBIT";
+                photoHintText.color = TextMuted;
+            }
+            if (game.Phase == RacePhase.Replay)
+            {
+                replayProgressFill.fillAmount = game.ReplayProgress;
+                replaySlowText.text = game.ReplaySlowMo ? "SPEED 0.35×" : "SPEED 1×";
+            }
+            if (game.Phase == RacePhase.Menu && menuNoticeUntil > 0f && Time.unscaledTime >= menuNoticeUntil)
+            {
+                menuNoticeUntil = 0f;
+                menuNoticeText.text = "RACE CONTROL • READY";
+                menuNoticeText.color = ErsCyan;
+            }
 
             if (game.Phase == RacePhase.Countdown || game.Phase == RacePhase.Racing || game.Phase == RacePhase.PitStop)
             {
-                hudPanel.SetActive(!game.PhotoMode);
-                UpdateHud();
+                hudPanel.SetActive(!game.PhotoMode && !game.Paused);
+                if (hudPanel.activeSelf) UpdateHud();
             }
         }
 
         private void SyncPanels()
         {
             menuPanel.SetActive(game.Phase == RacePhase.Menu);
-            hudPanel.SetActive(game.Phase == RacePhase.Countdown || game.Phase == RacePhase.Racing || game.Phase == RacePhase.PitStop);
+            hudPanel.SetActive(!game.PhotoMode && !game.Paused && (game.Phase == RacePhase.Countdown || game.Phase == RacePhase.Racing || game.Phase == RacePhase.PitStop));
             resultsPanel.SetActive(game.Phase == RacePhase.Finished);
             replayPanel.SetActive(game.Phase == RacePhase.Replay);
-            pausePanel.SetActive(game.Paused);
-            photoPanel.SetActive(game.PhotoMode);
+            pausePanel.SetActive(game.Paused && !game.PhotoMode);
+            photoPanel.SetActive(game.PhotoMode && !photoCapturePending && !game.PhotoCaptureInProgress);
         }
 
         private void RefreshMenu()
         {
             coinsText.text = $"{SaveData.Coins:N0} CR";
+            garageMotionText.text = SaveData.ReducedMotion ? "MOTION: REDUCED" : "MOTION: FULL";
             levelText.text = $"LEVEL {SaveData.Level}";
             xpFill.fillAmount = SaveData.LevelProgress01;
             soundTopText.text = SaveData.SoundOn ? "SFX ON" : "SFX OFF";
@@ -717,12 +800,15 @@ namespace ApexFormula
                 ? $"DAILY DONE • STREAK {SaveData.DailyStreak} • {done}/3 MISSIONS"
                 : $"DAILY READY • STREAK {SaveData.DailyStreak} • {done}/3 MISSIONS";
 
+            bool daily = selMode == (int)RaceMode.Daily;
             modeTitleText.text = ModeNames[selMode];
-            modeDescText.text = ModeDescs[selMode];
+            modeDescText.text = daily ? "TODAY'S GRID • 60 seconds. Fixed track, AI, weather and tyre. Beat the field!" : ModeDescs[selMode];
+            trackPrevButton.interactable = trackNextButton.interactable = difficultyButton.interactable = weatherButton.interactable = tyreButton.interactable = !daily;
+            raceNowText.text = daily ? "START DAILY  ▶" : "RACE NOW  ▶";
 
             var def = CircuitDef.All[selTrack];
             trackTitleText.text = def.Name.ToUpper();
-            float best = SaveData.GetBestLap(selTrack);
+            float best = selMode == (int)RaceMode.TimeTrial ? SaveData.GetTimeTrialBestLap(selTrack) : SaveData.GetBestLap(selTrack);
             string bestStr = best > 0f ? $"Best Lap: {SaveData.FormatTime(best)}" : "No Best Lap Yet";
             trackMetaText.text = $"{def.Location}  •  {def.DrsZones.Length} DRS Zones\n{def.Tagline}\n{bestStr}";
 
@@ -742,6 +828,7 @@ namespace ApexFormula
             bool selected = SaveData.SelectedLivery == browseLivery;
             liveryMetaText.text = $"Team {liv.TeamCode}  •  Sponsor: {liv.Sponsor}\n{(unlocked ? "Owned in Garage" : liv.UnlockHint)}";
 
+            buyBtnText.color = unlocked || SaveData.Coins < liv.Cost ? Color.white : Color.black;
             if (selected)
             {
                 buyBtnText.text = "EQUIPPED  ✔";
@@ -759,9 +846,42 @@ namespace ApexFormula
             }
         }
 
+        private void ChangeMode(int direction)
+        {
+            bool wasDaily = selMode == (int)RaceMode.Daily;
+            int next = (selMode + direction + ModeNames.Length) % ModeNames.Length;
+            bool daily = next == (int)RaceMode.Daily;
+            if (daily && !wasDaily)
+            {
+                regularTrack = selTrack;
+                regularDifficulty = selDiff;
+                regularRain = selRain;
+                regularTyre = selTyre;
+                RaceGame.GetDailySettings(out selTrack, out selRain, out TyreCompound compound);
+                selTyre = (int)compound;
+                selDiff = (int)DifficultyLevel.Pro;
+            }
+            else if (wasDaily && !daily)
+            {
+                selTrack = regularTrack;
+                selDiff = regularDifficulty;
+                selRain = regularRain;
+                selTyre = regularTyre;
+            }
+            selMode = next;
+            if (daily != wasDaily)
+            {
+                SaveData.SelectedCompound = (TyreCompound)selTyre;
+                game.SetPreviewSettings(selTrack, selRain, browseLivery);
+            }
+            game.Audio.PlayClick();
+            RefreshMenu();
+        }
+
         private void RefreshPause()
         {
-            pauseCtrlText.text = $"CONTROLS: {SaveData.Controls.ToString().ToUpper()}";
+            pauseCtrlText.text = SystemInfo.supportsAccelerometer ? $"CONTROLS: {SaveData.Controls.ToString().ToUpper()}" : "CONTROLS: BUTTONS (NO TILT SENSOR)";
+            reducedMotionText.text = SaveData.ReducedMotion ? "MOTION: REDUCED" : "MOTION: FULL";
             pauseAutoText.text = SaveData.AutoAccel ? "AUTO-GAS: ON" : "AUTO-GAS: OFF";
             pauseSoundText.text = SaveData.SoundOn ? "SOUND: ON" : "SOUND: OFF";
             pauseHapticText.text = SaveData.HapticsOn ? "HAPTICS: ON" : "HAPTICS: OFF";
@@ -773,6 +893,7 @@ namespace ApexFormula
             resHeadlineText.text = game.ResultHeadline;
             resDetailText.text = game.ResultDetail;
             resShareBtnText.text = "SHARE";
+            replayButton.interactable = game.HasReplay;
 
             var sorted = new List<RacerState>(game.Racers);
             sorted.Sort((a, b) => a.Position.CompareTo(b.Position));
@@ -829,20 +950,25 @@ namespace ApexFormula
                 hudDeltaText.text = "RACE LEADER";
             }
 
-            // Live Top-5 Timing Tower
-            var sorted = new List<RacerState>(game.Racers);
-            sorted.Sort((a, b) => a.Position.CompareTo(b.Position));
-            string tower = "";
-            int showCount = Mathf.Min(5, sorted.Count);
-            for (int i = 0; i < showCount; i++)
+            // Broadcast timing need not allocate and rebuild a string at the display frame rate.
+            if (Time.unscaledTime >= towerRefreshAt)
             {
-                var r = sorted[i];
-                string hl = r.IsPlayer ? "<color=#9EEB05>" : "";
-                string end = r.IsPlayer ? "</color>" : "";
-                tower += $"{hl}P{r.Position:00}  {r.Code}  {(r.IsPlayer ? "YOU" : r.Name)}{end}\n";
+                towerRefreshAt = Time.unscaledTime + 0.1f;
+                timingRows.Clear();
+                timingRows.AddRange(game.Racers);
+                timingRows.Sort((a, b) => a.Position.CompareTo(b.Position));
+                string tower = "";
+                int showCount = Mathf.Min(5, timingRows.Count);
+                for (int i = 0; i < showCount; i++)
+                {
+                    var r = timingRows[i];
+                    string hl = r.IsPlayer ? "<color=#9EEB05>" : "";
+                    string end = r.IsPlayer ? "</color>" : "";
+                    tower += $"{hl}P{r.Position:00}  {r.Code}  {(r.IsPlayer ? "YOU" : r.Name)}{end}\n";
+                }
+                if (p.Position > 5) tower += $"<color=#9EEB05>P{p.Position:00}  {p.Code}  YOU</color>";
+                hudTowerText.text = tower;
             }
-            if (p.Position > 5) tower += $"<color=#9EEB05>P{p.Position:00}  {p.Code}  YOU</color>";
-            hudTowerText.text = tower;
 
             // Speed, Gear, RPM LEDs
             hudSpeedText.text = Mathf.RoundToInt(game.SpeedKmh).ToString();
@@ -898,9 +1024,15 @@ namespace ApexFormula
             }
 
             // Event popup, Combo, Brake cue
-            bool showPop = game.PopupT > 0f && !string.IsNullOrEmpty(game.PopupText);
+            bool showPop = game.Phase != RacePhase.Countdown && game.PopupT > 0f && !string.IsNullOrEmpty(game.PopupText);
             hudPopupObj.SetActive(showPop);
-            if (showPop) hudPopupText.text = game.PopupText;
+            if (showPop)
+            {
+                hudPopupText.text = game.PopupText;
+                bool caution = game.PopupText.Contains("DAMAGE") || game.PopupText.Contains("JUMP START");
+                hudPopupAccent.color = caution ? RaceRed : NeonLime;
+                hudPopupText.color = caution ? GoldCol : NeonLime;
+            }
 
             hudComboText.text = game.Drafting
                 ? "SLIPSTREAM TOW!"
@@ -909,7 +1041,7 @@ namespace ApexFormula
             hudBrakeCue.gameObject.SetActive(game.CornerBrakeHint && game.Phase == RacePhase.Racing);
 
             // Control scheme visibility
-            bool isTilt = SaveData.Controls == ControlScheme.Tilt;
+            bool isTilt = SaveData.Controls == ControlScheme.Tilt && SystemInfo.supportsAccelerometer;
             steerButtonsObj.SetActive(!isTilt);
             tiltHintText.gameObject.SetActive(isTilt);
 
@@ -922,7 +1054,9 @@ namespace ApexFormula
             if (lastMinimapCircuit != game.CircuitIndex)
             {
                 lastMinimapCircuit = game.CircuitIndex;
-                minimapImg.texture = BuildMinimapTexture(game.Spline);
+                if (minimapTexture != null) Destroy(minimapTexture);
+                minimapTexture = BuildMinimapTexture(game.Spline);
+                minimapImg.texture = minimapTexture;
             }
 
             RectTransform mapRt = minimapImg.rectTransform;
@@ -1026,6 +1160,9 @@ namespace ApexFormula
             var outline = go.AddComponent<Outline>();
             outline.effectColor = BorderSubtle;
             outline.effectDistance = new Vector2(1.5f, -1.5f);
+            // Thin highlight rail reads as a machined broadcast panel rather than a flat rectangle.
+            var accent = CreatePanel(go.transform, "CardRail", new Vector2(0.025f, 0.982f), new Vector2(0.28f, 0.995f), new Color(0.44f, 0.75f, 0.85f, 0.68f));
+            accent.GetComponent<Image>().raycastTarget = false;
             return go;
         }
 
@@ -1043,6 +1180,7 @@ namespace ApexFormula
             img.type = Image.Type.Filled;
             img.fillMethod = Image.FillMethod.Horizontal;
             img.color = col;
+            img.raycastTarget = false;
             return img;
         }
 
@@ -1075,11 +1213,25 @@ namespace ApexFormula
         {
             var go = CreatePanel(parent, name, min, max, bg);
             var btn = go.AddComponent<Button>();
+            btn.targetGraphic = go.GetComponent<Image>();
+            var colors = btn.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(0.86f, 0.95f, 1f);
+            colors.pressedColor = new Color(0.68f, 0.78f, 0.88f);
+            colors.selectedColor = Color.white;
+            colors.disabledColor = new Color(0.48f, 0.52f, 0.56f, 0.55f);
+            colors.fadeDuration = 0.12f;
+            btn.colors = colors;
+            go.AddComponent<PremiumButtonFeedback>();
             btn.onClick.AddListener(onClick);
             var outline = go.AddComponent<Outline>();
             outline.effectColor = BorderSubtle;
             outline.effectDistance = new Vector2(1f, -1f);
-            labelText = MakeText(go.transform, "Lbl", label, fontSize, FontStyle.Bold, fg, Vector2.zero, Vector2.one, TextAnchor.MiddleCenter);
+            labelText = MakeText(go.transform, "Lbl", label, fontSize, FontStyle.Bold, fg, new Vector2(0.035f, 0.035f), new Vector2(0.965f, 0.965f), TextAnchor.MiddleCenter);
+            labelText.resizeTextForBestFit = true;
+            labelText.resizeTextMinSize = Mathf.Max(12, Mathf.FloorToInt(fontSize * 0.65f));
+            labelText.resizeTextMaxSize = fontSize;
+            labelText.verticalOverflow = VerticalWrapMode.Truncate;
             return go;
         }
 
@@ -1093,32 +1245,31 @@ namespace ApexFormula
             outline.effectDistance = new Vector2(2f, -2f);
             MakeText(go.transform, "Lbl", label, fontSize, FontStyle.Bold, fg, Vector2.zero, Vector2.one, TextAnchor.MiddleCenter);
 
-            var trigger = go.AddComponent<EventTrigger>();
-            AddTrigger(trigger, EventTriggerType.PointerDown, _ =>
-            {
-                img.color = Color.Lerp(bg, Color.white, 0.28f);
-                go.transform.localScale = Vector3.one * 0.95f;
-                onHold(true);
-            });
-            AddTrigger(trigger, EventTriggerType.PointerUp, _ =>
-            {
-                img.color = bg;
-                go.transform.localScale = Vector3.one;
-                onHold(false);
-            });
-            AddTrigger(trigger, EventTriggerType.PointerExit, _ =>
-            {
-                img.color = bg;
-                go.transform.localScale = Vector3.one;
-                onHold(false);
-            });
+            var hold = go.AddComponent<HoldInput>();
+            hold.Initialize(img, bg, onHold);
         }
 
-        private static void AddTrigger(EventTrigger et, EventTriggerType type, UnityEngine.Events.UnityAction<BaseEventData> cb)
+        private void UpdateTouchSteer() => game.TouchSteer = (steerRightHeld ? 1f : 0f) - (steerLeftHeld ? 1f : 0f);
+
+        private void ToggleMotion()
         {
-            var entry = new EventTrigger.Entry { eventID = type };
-            entry.callback.AddListener(cb);
-            et.triggers.Add(entry);
+            SaveData.ReducedMotion = !SaveData.ReducedMotion;
+            ApexGraphics.SetSpeedPostFX(0f, false, false);
+            SaveData.FlushNow();
+        }
+
+        private void ShowMenuNotice(string message, bool positive)
+        {
+            menuNoticeText.text = message;
+            menuNoticeText.color = positive ? NeonLime : GoldCol;
+            menuNoticeUntil = Time.unscaledTime + 3.5f;
+        }
+
+        private void OnDestroy()
+        {
+            if (minimapTexture != null) Destroy(minimapTexture);
+            if (roundedSprite != null) { Destroy(roundedSprite.texture); Destroy(roundedSprite); }
+            if (circleSprite != null) { Destroy(circleSprite.texture); Destroy(circleSprite); }
         }
 
         private static Sprite MakeRoundedSprite(int size, int radius)

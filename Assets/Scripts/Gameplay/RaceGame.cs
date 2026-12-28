@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using UnityEngine;
 
 namespace ApexFormula
@@ -87,7 +88,7 @@ namespace ApexFormula
         public int StartPosition { get; private set; } = 12;
         public float BestLapThisRace { get; private set; }
         public float LastLapTime { get; private set; }
-        public float CurrentLapTime => Mathf.Max(0f, RaceTime - lapStartTime);
+        public float CurrentLapTime => Mode == RaceMode.TimeTrial && !timeTrialLapStarted ? 0f : Mathf.Max(0f, RaceTime - lapStartTime);
         public float GhostDeltaSeconds { get; private set; }
         public float SurvivalClock { get; private set; }
         public float PitTimer { get; private set; }
@@ -169,8 +170,17 @@ namespace ApexFormula
         private float ghostSampleT;
 
         private readonly List<ReplaySample> replayBuf = new();
+        private readonly List<RacerState> positionScratch = new();
+        private bool timeTrialLapStarted;
         private float replaySampleT;
         private float replayPlayT;
+        private ReplaySample beforeReplay;
+        private int maxRaceCombo;
+        private bool lapFinishPending;
+        private bool photoCaptureInProgress;
+        public bool PhotoCaptureInProgress => photoCaptureInProgress;
+        public bool HasReplay => replayBuf.Count >= 15;
+        public float ReplayProgress => replayBuf.Count < 2 ? 0f : Mathf.InverseLerp(replayBuf[0].Time, replayBuf[replayBuf.Count - 1].Time, replayPlayT);
 
         // Auto-quality FPS sampler
         private float fpsTimer;
@@ -315,8 +325,17 @@ namespace ApexFormula
             camInit = false;
         }
 
+        public static void GetDailySettings(out int circuitIdx, out bool rain, out TyreCompound compound)
+        {
+            var rng = new System.Random(SaveData.DailySeed);
+            circuitIdx = rng.Next(0, CircuitDef.All.Length);
+            rain = rng.NextDouble() < 0.35;
+            compound = rain ? TyreCompound.Wet : TyreCompound.Soft;
+        }
+
         public void StartRace(RaceMode mode, int circuitIdx, DifficultyLevel diff, bool rain, TyreCompound compound)
         {
+            ResetTouchInputs();
             Paused = false;
             Time.timeScale = 1f;
             PhotoMode = false;
@@ -326,9 +345,7 @@ namespace ApexFormula
 
             if (mode == RaceMode.Daily)
             {
-                var rng = new System.Random(SaveData.DailySeed);
-                circuitIdx = rng.Next(0, CircuitDef.All.Length);
-                rain = rng.NextDouble() < 0.35;
+                GetDailySettings(out circuitIdx, out rain, out compound);
                 diff = DifficultyLevel.Pro;
                 Difficulty = diff;
             }
@@ -400,7 +417,16 @@ namespace ApexFormula
             if (mode == RaceMode.TimeTrial) LoadGhost();
 
             // Reset race state
+            Audio?.SetDrivingAudioPaused(false);
             RaceTime = 0f;
+            timeTrialLapStarted = false;
+            physicsAccum = 0f;
+            replaySampleT = ghostSampleT = 0f;
+            lapFinishPending = false;
+            maxRaceCombo = 0;
+            shakeAmt = 0f;
+            CanPitNow = InDrsZone = Drafting = ErsActive = CornerBrakeHint = false;
+            DraftStrength = PlayerGapAhead = 0f;
             lapStartTime = 0f;
             BestLapThisRace = 0f;
             LastLapTime = 0f;
@@ -429,11 +455,13 @@ namespace ApexFormula
 
         public void BackToMenu()
         {
+            ResetTouchInputs();
             Paused = false;
             Time.timeScale = 1f;
             PhotoMode = false;
             ReplaySlowMo = false;
             Phase = RacePhase.Menu;
+            Audio?.SetDrivingAudioPaused(false);
             if (gantryLights != null) gantryLights.SetLights(0);
             BuildShowroomPreview();
             SaveData.FlushNow();
@@ -442,8 +470,10 @@ namespace ApexFormula
         public void SetPaused(bool p)
         {
             if (Phase != RacePhase.Racing && Phase != RacePhase.Countdown && Phase != RacePhase.PitStop) return;
+            if (p) ResetTouchInputs();
             Paused = p;
-            Time.timeScale = p ? 0f : 1f;
+            Time.timeScale = p || PhotoMode ? 0f : 1f;
+            Audio?.SetDrivingAudioPaused(p || PhotoMode);
         }
 
         public void CycleCamera()
@@ -456,8 +486,11 @@ namespace ApexFormula
 
         public void TogglePhotoMode()
         {
+            if (photoCaptureInProgress || Paused || (Phase != RacePhase.Racing && Phase != RacePhase.Countdown)) return;
+            ResetTouchInputs();
             PhotoMode = !PhotoMode;
             Time.timeScale = PhotoMode ? 0f : (Paused ? 0f : 1f);
+            Audio?.SetDrivingAudioPaused(PhotoMode || Paused);
             Audio?.PlayClick();
         }
 
@@ -469,19 +502,37 @@ namespace ApexFormula
 
         public void StartHighlightReplay()
         {
-            if (replayBuf.Count < 15)
+            if (Phase != RacePhase.Finished) return;
+            if (!HasReplay)
             {
                 ShowPopup("REPLAY NOT READY YET", 1.2f);
                 return;
             }
+            beforeReplay = new ReplaySample { PlayerS = Player.S, PlayerLat = Player.Lat, PlayerSpeed = Player.Speed, PlayerSteer = Player.SteerVis, PlayerDrs = Player.DrsOpen };
             Phase = RacePhase.Replay;
             replayPlayT = replayBuf[0].Time;
             ReplaySlowMo = false;
             camInit = false;
         }
 
+        public void EndHighlightReplay()
+        {
+            if (Phase != RacePhase.Replay) return;
+            Player.S = beforeReplay.PlayerS;
+            Player.Lat = beforeReplay.PlayerLat;
+            Player.Speed = beforeReplay.PlayerSpeed;
+            Player.SteerVis = beforeReplay.PlayerSteer;
+            Player.DrsOpen = beforeReplay.PlayerDrs;
+            PlaceRacerImmediate(Player);
+            ReplaySlowMo = false;
+            Phase = RacePhase.Finished;
+            camInit = false;
+        }
+
         public void CapturePhotoScreenshot(Action<string> onSaved)
         {
+            if (!PhotoMode || photoCaptureInProgress) return;
+            photoCaptureInProgress = true;
             StartCoroutine(CapturePhotoRoutine(onSaved));
         }
 
@@ -489,13 +540,55 @@ namespace ApexFormula
         {
             Audio?.PlayShutter();
             yield return new WaitForEndOfFrame();
-            string fileName = $"apex_photo_{DateTime.Now:yyyyMMdd_HHmmss}.png";
-            string fullPath = Path.Combine(Application.persistentDataPath, fileName);
-            ScreenCapture.CaptureScreenshot(fileName);
-            SaveData.PhotosTaken++;
-            ShowPopup("PHOTO SAVED", 1.6f);
-            onSaved?.Invoke(fullPath);
+            if (!PhotoMode)
+            {
+                photoCaptureInProgress = false;
+                onSaved?.Invoke(null);
+                yield break;
+            }
+            Texture2D texture = null;
+            string savedPath = null;
+            try
+            {
+                texture = ScreenCapture.CaptureScreenshotAsTexture();
+                string fileName = $"apex_photo_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png";
+                string fullPath = Path.Combine(Application.persistentDataPath, fileName);
+                File.WriteAllBytes(fullPath, texture.EncodeToPNG());
+                if (new FileInfo(fullPath).Length <= 0) throw new IOException("Empty photo output.");
+                SaveData.PhotosTaken++;
+                SaveData.FlushNow();
+                savedPath = fullPath;
+            }
+            catch (Exception e) { Debug.LogWarning($"[ApexFormula] Photo save failed: {e.Message}"); }
+            finally { if (texture != null) Destroy(texture); photoCaptureInProgress = false; }
+            onSaved?.Invoke(savedPath);
         }
+
+        public void ResetTouchInputs()
+        {
+            TouchSteer = 0f;
+            TouchGas = TouchBrake = TouchErs = RequestPitToggle = false;
+        }
+
+        private void OnApplicationPause(bool paused)
+        {
+            if (!paused) return;
+            ResetTouchInputs();
+            if (PhotoMode) PhotoMode = false;
+            SetPaused(true);
+            SaveData.FlushNow();
+        }
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (focused) return;
+            ResetTouchInputs();
+            if (PhotoMode) PhotoMode = false;
+            SetPaused(true);
+            SaveData.FlushNow();
+        }
+
+        private void OnApplicationQuit() => SaveData.FlushNow();
 
         public void ShowPopup(string msg, float dur = 1.6f)
         {
@@ -510,9 +603,13 @@ namespace ApexFormula
 
             // Keyboard shortcuts for desktop testing & hardware controllers
             if (Input.GetKeyDown(KeyCode.C)) CycleCamera();
-            if (Input.GetKeyDown(KeyCode.P) && Phase == RacePhase.Racing) TogglePhotoMode();
-            if (Input.GetKeyDown(KeyCode.Escape) && (Phase == RacePhase.Racing || Phase == RacePhase.Countdown))
-                SetPaused(!Paused);
+            if (Input.GetKeyDown(KeyCode.P) && (Phase == RacePhase.Racing || Phase == RacePhase.Countdown)) TogglePhotoMode();
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                if (PhotoMode) TogglePhotoMode();
+                else if (Phase == RacePhase.Replay) EndHighlightReplay();
+                else SetPaused(!Paused);
+            }
 
             if (Paused || PhotoMode)
             {
@@ -556,7 +653,7 @@ namespace ApexFormula
 
         private void UpdateShowroom(float dt)
         {
-            MenuOrbitYaw += dt * 14f;
+            if (!SaveData.ReducedMotion) MenuOrbitYaw += dt * 14f;
             if (Player != null && Player.Go != null)
             {
                 Player.Vis?.UpdateVisuals(4f, Mathf.Sin(Time.time * 0.6f) * 0.25f, false, Mathf.Sin(Time.time * 0.9f) > 0.35f, false, Rain, 0.2f, 0f, dt);
@@ -659,7 +756,10 @@ namespace ApexFormula
             {
                 StepSimulation(FixedDt);
                 physicsAccum -= FixedDt;
+                if (Phase == RacePhase.Finished) break;
             }
+
+            if (Phase == RacePhase.Finished) return;
 
             // Update 3D transforms & car animations smoothly
             for (int i = 0; i < Racers.Count; i++)
@@ -766,8 +866,13 @@ namespace ApexFormula
             // 3. Resolve car-to-car contacts & near-miss slipstream combos
             ResolveContacts(dt);
 
-            // 4. Sort live race standings & gaps
+            // 4. Sort live standings before calculating finish rewards.
             UpdatePositions();
+            if (lapFinishPending)
+            {
+                lapFinishPending = false;
+                FinishRace(null);
+            }
         }
 
         private void StepPlayerPhysics(float dt)
@@ -933,13 +1038,23 @@ namespace ApexFormula
 
             int prevLapIdx = Mathf.FloorToInt(prevS / Spline.TotalLength);
             int newLapIdx = Mathf.FloorToInt(Player.S / Spline.TotalLength);
-            if (newLapIdx > prevLapIdx && Player.S > 20f)
+            if (newLapIdx > prevLapIdx)
             {
-                OnPlayerLapCompleted();
+                if (Mode == RaceMode.TimeTrial && !timeTrialLapStarted && newLapIdx == 0)
+                {
+                    // Time trial starts at the timing line, not behind the grid. Avoid a
+                    // first-lap ghost sample wrapping from the end of the circuit to zero.
+                    timeTrialLapStarted = true;
+                    lapStartTime = RaceTime;
+                    ghostSampleT = 0f;
+                    ghostRecord.Clear();
+                    ghostRecord.Add(new Vector2(0f, Player.Lat));
+                }
+                else if (Player.S > 20f) OnPlayerLapCompleted();
             }
 
             // Record Time Trial ghost samples
-            if (Mode == RaceMode.TimeTrial)
+            if (Mode == RaceMode.TimeTrial && timeTrialLapStarted && !lapFinishPending)
             {
                 ghostSampleT += dt;
                 if (ghostSampleT >= 0.1f)
@@ -1041,6 +1156,7 @@ namespace ApexFormula
                         {
                             p.NearMissCd = 1.6f;
                             Combo = Mathf.Min(Combo + 1, 20);
+                            maxRaceCombo = Mathf.Max(maxRaceCombo, Combo);
                             ComboT = 4.5f;
                             int pts = 150 * Combo;
                             Score += pts;
@@ -1082,7 +1198,9 @@ namespace ApexFormula
 
         private void UpdatePositions()
         {
-            var sorted = new List<RacerState>(Racers);
+            var sorted = positionScratch;
+            sorted.Clear();
+            sorted.AddRange(Racers);
             sorted.Sort((x, y) =>
             {
                 if (x.Eliminated != y.Eliminated) return x.Eliminated ? 1 : -1;
@@ -1122,10 +1240,15 @@ namespace ApexFormula
                 if (sessionBest) BestLapThisRace = lapTime;
 
                 bool allTimeBest = SaveData.RecordBestLap(CircuitIndex, lapTime);
-                if (allTimeBest)
+                bool trialBest = Mode == RaceMode.TimeTrial && SaveData.RecordTimeTrialBestLap(CircuitIndex, lapTime);
+                if (trialBest)
                 {
-                    if (Mode == RaceMode.TimeTrial) SaveGhost();
-                    ShowPopup($"NEW CIRCUIT RECORD! {SaveData.FormatTime(lapTime)}", 2.2f);
+                    ghostRecord.Add(new Vector2(Spline.TotalLength, Player.Lat));
+                    SaveGhost();
+                }
+                if (allTimeBest || trialBest)
+                {
+                    ShowPopup($"{(allTimeBest ? "NEW CIRCUIT RECORD" : "NEW TIME TRIAL GHOST")}! {SaveData.FormatTime(lapTime)}", 2.2f);
                     Audio?.PlayCheer();
                 }
                 else if (Player.Lap == TotalLaps)
@@ -1138,13 +1261,18 @@ namespace ApexFormula
                 }
             }
 
-            if (Mode == RaceMode.TimeTrial) ghostRecord.Clear();
+            if (Mode == RaceMode.TimeTrial)
+            {
+                ghostRecord.Clear();
+                ghostRecord.Add(new Vector2(0f, Player.Lat));
+                ghostSampleT = 0f;
+            }
 
             if (Player.Lap > TotalLaps)
             {
                 Player.Finished = true;
                 Player.FinishTime = RaceTime;
-                FinishRace(null);
+                lapFinishPending = true;
             }
         }
 
@@ -1212,8 +1340,8 @@ namespace ApexFormula
 
             // Missions & Achievements
             UnlockFeed.Clear();
-            UnlockFeed.AddRange(SaveData.ReportMissionProgress(pos, Combo, Mode));
-            UnlockFeed.AddRange(SaveData.EvaluateAchievements(StartPosition, pos, Combo, photoFinishWin));
+            UnlockFeed.AddRange(SaveData.ReportMissionProgress(pos, maxRaceCombo, Mode));
+            UnlockFeed.AddRange(SaveData.EvaluateAchievements(StartPosition, pos, maxRaceCombo, photoFinishWin));
             SaveData.FlushNow();
 
             if (!string.IsNullOrEmpty(forcedHeadline))
@@ -1242,7 +1370,7 @@ namespace ApexFormula
                 Player.Vis?.UpdateVisuals(Player.Speed, 0f, false, false, false, Rain, 0.25f, Player.Damage, dt);
 
                 Vector3 center = Player.Go.transform.position + Vector3.up * 0.8f;
-                float ang = Time.time * 0.55f;
+                float ang = SaveData.ReducedMotion ? 0.65f : Time.time * 0.55f;
                 Vector3 camPos = center + new Vector3(Mathf.Cos(ang) * 7.2f, 2.4f, Mathf.Sin(ang) * 7.2f);
                 mainCam.transform.position = Vector3.Lerp(mainCam.transform.position, camPos, 4f * dt);
                 mainCam.transform.LookAt(center);
@@ -1312,7 +1440,7 @@ namespace ApexFormula
 
             if (countdown)
             {
-                desiredPos = carPos - fwd * 5.8f + up * 2.15f + right * Mathf.Sin(CountdownT * 0.9f) * 0.65f;
+                desiredPos = carPos - fwd * 5.8f + up * 2.15f + right * (SaveData.ReducedMotion ? 0f : Mathf.Sin(CountdownT * 0.9f) * 0.65f);
                 desiredLook = carPos + fwd * 14f + up * 1.1f;
                 targetFov = 58f;
             }
@@ -1360,6 +1488,11 @@ namespace ApexFormula
             // Impact & high-speed vibration shake
             shakeAmt = Mathf.MoveTowards(shakeAmt, 0f, dt * 2.4f);
             float vib = (Player.OnKerb ? 0.045f : 0f) + spd01 * 0.012f + shakeAmt * 0.25f;
+            if (SaveData.ReducedMotion)
+            {
+                vib = 0f;
+                targetFov = countdown ? 58f : (CameraMode == CameraViewMode.HeliTV ? 54f : CameraMode == CameraViewMode.Chase ? 62f : 68f);
+            }
             Vector3 jitter = vib > 0.001f ? UnityEngine.Random.insideUnitSphere * vib : Vector3.zero;
 
             mainCam.transform.position = camPosSmooth + jitter;
@@ -1448,13 +1581,14 @@ namespace ApexFormula
             for (int i = 0; i < pairs.Length; i++)
             {
                 string[] xy = pairs[i].Split(',');
-                if (xy.Length == 2 && float.TryParse(xy[0], out float s) && float.TryParse(xy[1], out float lat))
+                if (xy.Length == 2 && float.TryParse(xy[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float s) && float.TryParse(xy[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float lat) && !float.IsNaN(s) && !float.IsInfinity(s) && !float.IsNaN(lat) && !float.IsInfinity(lat))
                     ghostPlay.Add(new Vector2(s, lat));
             }
             if (ghostPlay.Count > 5)
             {
                 ghostGo = CarFactory.CreateCar(SaveData.SelectedLivery, TyreCompound.Soft, true, out ghostVis);
                 ghostGo.transform.SetParent(carsRoot.transform, false);
+                ghostGo.SetActive(false);
             }
         }
 
@@ -1463,14 +1597,16 @@ namespace ApexFormula
             if (ghostRecord.Count < 10) return;
             var parts = new string[ghostRecord.Count];
             for (int i = 0; i < ghostRecord.Count; i++)
-                parts[i] = $"{ghostRecord[i].x:F1},{ghostRecord[i].y:F2}";
+                parts[i] = string.Format(CultureInfo.InvariantCulture, "{0:F1},{1:F2}", ghostRecord[i].x, ghostRecord[i].y);
             SaveData.SaveGhostData(CircuitIndex, string.Join(";", parts));
         }
 
         private void UpdateGhost(float dt)
         {
             if (ghostGo == null || ghostPlay.Count < 2) return;
-            float idxF = CurrentLapTime / 0.1f;
+            if (!timeTrialLapStarted) return;
+            if (!ghostGo.activeSelf) ghostGo.SetActive(true);
+            float idxF = Mathf.Clamp(CurrentLapTime / 0.1f, 0f, ghostPlay.Count - 1);
             int idx = Mathf.Clamp(Mathf.FloorToInt(idxF), 0, ghostPlay.Count - 2);
             float frac = idxF - idx;
             float gs = Mathf.Lerp(ghostPlay[idx].x, ghostPlay[idx + 1].x, frac);

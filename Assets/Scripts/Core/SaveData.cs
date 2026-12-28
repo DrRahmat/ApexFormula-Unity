@@ -11,6 +11,7 @@ namespace ApexFormula
     public static class SaveData
     {
         private static float dirtySince = -1f;
+        private static bool? cachedReducedMotion;
 
         public static void FlushIfDue(float maxDelaySeconds = 3f)
         {
@@ -76,12 +77,21 @@ namespace ApexFormula
 
         // Settings & Controls
         public static bool SoundOn { get => GetI("sound_on", 1) != 0; set => SetI("sound_on", value ? 1 : 0); }
+        public static bool ReducedMotion
+        {
+            get
+            {
+                if (!cachedReducedMotion.HasValue) cachedReducedMotion = GetI("reduced_motion", 0) != 0;
+                return cachedReducedMotion.Value;
+            }
+            set { cachedReducedMotion = value; SetI("reduced_motion", value ? 1 : 0); }
+        }
         public static bool HapticsOn { get => GetI("haptics_on", 1) != 0; set => SetI("haptics_on", value ? 1 : 0); }
         public static bool AutoAccel { get => GetI("auto_accel", 0) != 0; set => SetI("auto_accel", value ? 1 : 0); }
-        public static ControlScheme Controls { get => (ControlScheme)GetI("ctrl_scheme", 0); set => SetI("ctrl_scheme", (int)value); }
+        public static ControlScheme Controls { get => GetI("ctrl_scheme", 0) == (int)ControlScheme.Tilt ? ControlScheme.Tilt : ControlScheme.Buttons; set => SetI("ctrl_scheme", (int)value); }
         public static float TiltSensitivity { get => GetF("tilt_sens", 1.25f); set => SetF("tilt_sens", Mathf.Clamp(value, 0.6f, 2.4f)); }
-        public static QualityTier Quality { get => (QualityTier)GetI("quality", (int)QualityTier.Auto); set => SetI("quality", (int)value); }
-        public static TyreCompound SelectedCompound { get => (TyreCompound)GetI("tyre_comp", (int)TyreCompound.Soft); set => SetI("tyre_comp", (int)value); }
+        public static QualityTier Quality { get => (QualityTier)Mathf.Clamp(GetI("quality", (int)QualityTier.Auto), 0, (int)QualityTier.Auto); set => SetI("quality", (int)value); }
+        public static TyreCompound SelectedCompound { get => (TyreCompound)Mathf.Clamp(GetI("tyre_comp", (int)TyreCompound.Soft), 0, (int)TyreCompound.Wet); set => SetI("tyre_comp", (int)value); }
 
         // Liveries (supports coin purchases AND career milestone unlocks)
         public static bool IsLiveryUnlocked(int idx)
@@ -111,7 +121,7 @@ namespace ApexFormula
         public static float GetBestLap(int circuitIdx) => GetF($"best_lap_{circuitIdx}", 0f);
         public static bool RecordBestLap(int circuitIdx, float lapSeconds)
         {
-            if (lapSeconds <= 5f) return false;
+            if (lapSeconds <= 5f || float.IsNaN(lapSeconds) || float.IsInfinity(lapSeconds)) return false;
             float prev = GetBestLap(circuitIdx);
             if (prev <= 0f || lapSeconds < prev)
             {
@@ -121,11 +131,26 @@ namespace ApexFormula
             return false;
         }
 
+        // The time-trial ghost has its own record. A quicker race against rivals must not
+        // prevent the player's first time-trial ghost from being saved.
+        public static float GetTimeTrialBestLap(int circuitIdx) => GetF($"tt_best_lap_{circuitIdx}", 0f);
+        public static bool RecordTimeTrialBestLap(int circuitIdx, float lapSeconds)
+        {
+            if (lapSeconds <= 5f || float.IsNaN(lapSeconds) || float.IsInfinity(lapSeconds)) return false;
+            float best = GetTimeTrialBestLap(circuitIdx);
+            if (best > 0f && lapSeconds >= best) return false;
+            SetF($"tt_best_lap_{circuitIdx}", lapSeconds);
+            return true;
+        }
+
         public static void SaveGhostData(int circuitIdx, string encoded) => SetS($"ghost_{circuitIdx}", encoded);
         public static string LoadGhostData(int circuitIdx) => GetS($"ghost_{circuitIdx}", "");
 
         // Daily Sprint & Streak
-        public static int TodayKey => DateTime.UtcNow.Year * 10000 + DateTime.UtcNow.Month * 100 + DateTime.UtcNow.Day;
+        public static int TodayKey
+        {
+            get { var now = DateTime.UtcNow; return now.Year * 10000 + now.Month * 100 + now.Day; }
+        }
         public static int DailySeed => TodayKey;
         public static bool DailyDoneToday => GetI("daily_done_day", 0) == TodayKey;
         public static int DailyStreak { get => GetI("daily_streak", 0); set => SetI("daily_streak", value); }
@@ -271,7 +296,7 @@ namespace ApexFormula
 
         public static string FormatTime(float sec)
         {
-            if (sec <= 0f || float.IsNaN(sec)) return "--:--.---";
+            if (sec <= 0f || float.IsNaN(sec) || float.IsInfinity(sec)) return "--:--.---";
             int mins = Mathf.FloorToInt(sec / 60f);
             float rem = sec - mins * 60f;
             return $"{mins}:{rem:00.000}";

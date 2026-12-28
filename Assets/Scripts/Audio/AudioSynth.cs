@@ -35,6 +35,7 @@ namespace ApexFormula
         private float engineVol = 0f;
         private float shiftDip = 0f;
         private float whooshCd = 0f;
+        private bool drivingPaused;
 
         private void Awake()
         {
@@ -65,6 +66,19 @@ namespace ApexFormula
         public void ApplySoundEnabled(bool on)
         {
             AudioListener.volume = on ? MasterTrim : 0f;
+        }
+
+        public void SetDrivingAudioPaused(bool paused)
+        {
+            if (drivingPaused == paused) return;
+            drivingPaused = paused;
+            var loops = new[] { engineLow, engineHigh, ersSrc, windSrc, tyreSrc, rainSrc };
+            foreach (var source in loops)
+            {
+                if (source == null) continue;
+                if (paused) source.Pause();
+                else source.UnPause();
+            }
         }
 
         public void UpdateTelemetry(float rpm01, float speed01, float slip01, bool racing, bool ersActive, bool rain, bool onKerb, float dt)
